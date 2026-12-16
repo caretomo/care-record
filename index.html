@@ -1,4 +1,3 @@
- 
 <!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -12,75 +11,204 @@ body {
   padding: 24px;
   text-align: center;
   color: #254b40;
+  max-width: 600px;
+  margin: auto;
 }
-button, select {
+button, select, textarea {
+  box-sizing: border-box;
   width: 100%;
   padding: 16px;
   margin: 8px 0;
-  font-size: 18px;
+  font-size: 17px;
   border: 0;
   border-radius: 12px;
 }
 button {
-  background: #287c64;
+  background: #24765e;
   color: white;
 }
 button:disabled {
   opacity: 0.4;
 }
-audio { width: 100%; }
+textarea {
+  background: white;
+  min-height: 180px;
+  border: 1px solid #b9d5ca;
+}
+audio {
+  width: 100%;
+}
+small {
+  display: block;
+  margin: 16px 0;
+}
 </style>
 </head>
 <body>
+
 <h1>ケアとも</h1>
 <p>ケアマネ記録サポート</p>
-<select id="mode">
+
+<select>
 <option>モニタリング</option>
-<option>サービス担当者会議</option>
+<option>支援経過</option>
+<option>担当者会議</option>
 </select>
+
+<h2>録音</h2>
 <p id="status">録音待機中</p>
 <button id="start">● 録音開始</button>
 <button id="stop" disabled>■ 録音停止</button>
-<audio id="player" controls></audio>
-<p>動作確認用・個人情報入力禁止</p>
+<audio id="audio" controls></audio>
+
+<h2>文字起こし</h2>
+<p id="speechStatus">音声認識待機中</p>
+<button id="speechStart">文字起こし開始</button>
+<button id="speechStop" disabled>文字起こし停止</button>
+
+<textarea id="result" placeholder="話した内容がここに表示されます"></textarea>
+
+<button id="copy">文字起こしをコピー</button>
+<button id="clear">文字起こしを消去</button>
+
+<small>動作確認用・個人情報入力禁止</small>
+<small>音声認識は端末やブラウザの外部サービスを利用する場合があります。</small>
+
 <script>
-let recorder, stream, chunks = [];
 const start = document.getElementById("start");
 const stop = document.getElementById("stop");
+const audio = document.getElementById("audio");
 const status = document.getElementById("status");
-const player = document.getElementById("player");
+const result = document.getElementById("result");
+const speechStart = document.getElementById("speechStart");
+const speechStop = document.getElementById("speechStop");
+const speechStatus = document.getElementById("speechStatus");
+
+let recorder;
+let stream;
+let audioUrl;
+
 start.onclick = async () => {
   start.disabled = true;
+  speechStart.disabled = true;
   try {
     stream = await navigator.mediaDevices.getUserMedia({audio:true});
-    chunks = [];
     recorder = new MediaRecorder(stream);
+    const chunks = [];
+
     recorder.ondataavailable = e => {
       if(e.data.size) chunks.push(e.data);
     };
+
     recorder.onstop = () => {
       const blob = new Blob(chunks, {type:recorder.mimeType});
-      if(player.src) URL.revokeObjectURL(player.src);
-      player.src = URL.createObjectURL(blob);
+      if(audioUrl) URL.revokeObjectURL(audioUrl);
+      audioUrl = URL.createObjectURL(blob);
+      audio.src = audioUrl;
       stream.getTracks().forEach(t => t.stop());
-      status.textContent = "録音完了・再生できます";
+      status.textContent = "録音完了";
       start.disabled = false;
+      speechStart.disabled = false;
       stop.disabled = true;
     };
+
     recorder.start();
-    status.textContent = "録音中…";
+    status.textContent = "録音中...";
     stop.disabled = false;
+
   } catch(e) {
     if(stream) stream.getTracks().forEach(t => t.stop());
-    status.textContent = "録音できません: " + e.message;
+    status.textContent = "録音できませんでした";
     start.disabled = false;
+    speechStart.disabled = false;
   }
 };
+
 stop.onclick = () => {
   if(recorder && recorder.state === "recording") {
     recorder.stop();
     stop.disabled = true;
   }
+};
+
+const SpeechRecognition =
+  window.SpeechRecognition ||
+  window.webkitSpeechRecognition;
+
+let recognition;
+let speechError = false;
+
+speechStart.onclick = () => {
+  if(!SpeechRecognition) {
+    speechStatus.textContent = "このブラウザは音声認識に対応していません";
+    return;
+  }
+
+  if(!confirm("架空の会話のみ使用してください。音声が外部サービスに送信される場合があります。開始しますか？")) return;
+
+  recognition = new SpeechRecognition();
+  recognition.lang = "ja-JP";
+  recognition.continuous = true;
+  recognition.interimResults = true;
+
+  let base = result.value;
+  if(base) base += "\n";
+  speechError = false;
+
+  recognition.onresult = e => {
+    let text = "";
+    for(let i = 0; i < e.results.length; i++) {
+      text += e.results[i][0].transcript;
+    }
+    result.value = base + text;
+  };
+
+  recognition.onerror = e => {
+    speechError = true;
+    speechStatus.textContent = "音声認識エラー: " + e.error;
+  };
+
+  recognition.onend = () => {
+    if(!speechError) speechStatus.textContent = "文字起こし終了";
+    speechStart.disabled = false;
+    speechStop.disabled = true;
+    start.disabled = false;
+    result.readOnly = false;
+  };
+
+  try {
+    recognition.start();
+    speechStatus.textContent = "文字起こし中...";
+    speechStart.disabled = true;
+    speechStop.disabled = false;
+    start.disabled = true;
+    result.readOnly = true;
+  } catch(e) {
+    speechStatus.textContent = "音声認識を開始できませんでした";
+  }
+};
+
+speechStop.onclick = () => {
+  if(recognition) recognition.stop();
+};
+
+document.getElementById("copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(result.value);
+    alert("コピーしました");
+  } catch(e) {
+    result.focus();
+    result.select();
+    alert("文字を選択してコピーしてください");
+  }
+};
+
+document.getElementById("clear").onclick = () => {
+  if(result.readOnly) {
+    alert("文字起こしを停止してください");
+    return;
+  }
+  result.value = "";
 };
 </script>
 </body>
