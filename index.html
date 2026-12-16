@@ -1,47 +1,87 @@
+ 
 <!DOCTYPE html>
-
 <html lang="ja">
-
 <head>
-
 <meta charset="UTF-8">
-
 <meta name="viewport" content="width=device-width, initial-scale=1">
-
 <title>ケアとも</title>
-
 <style>
-
 body {
-
   font-family: sans-serif;
-
   background: #f0f7f4;
-
-  text-align: center;
-
   padding: 24px;
-
-  color: #23483d;
-
+  text-align: center;
+  color: #254b40;
 }
-
 button, select {
-
-  font-size: 18px;
-
-  padding: 16px;
-
-  margin: 10px 0;
-
-  border-radius: 12px;
-
   width: 100%;
-
-  max-width: 400px;
-
+  padding: 16px;
+  margin: 8px 0;
+  font-size: 18px;
+  border: 0;
+  border-radius: 12px;
 }
-
 button {
-
-  background: #287c65;
+  background: #287c64;
+  color: white;
+}
+button:disabled {
+  opacity: 0.4;
+}
+audio { width: 100%; }
+</style>
+</head>
+<body>
+<h1>ケアとも</h1>
+<p>ケアマネ記録サポート</p>
+<select id="mode">
+<option>モニタリング</option>
+<option>サービス担当者会議</option>
+</select>
+<p id="status">録音待機中</p>
+<button id="start">● 録音開始</button>
+<button id="stop" disabled>■ 録音停止</button>
+<audio id="player" controls></audio>
+<p>動作確認用・個人情報入力禁止</p>
+<script>
+let recorder, stream, chunks = [];
+const start = document.getElementById("start");
+const stop = document.getElementById("stop");
+const status = document.getElementById("status");
+const player = document.getElementById("player");
+start.onclick = async () => {
+  start.disabled = true;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio:true});
+    chunks = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = e => {
+      if(e.data.size) chunks.push(e.data);
+    };
+    recorder.onstop = () => {
+      const blob = new Blob(chunks, {type:recorder.mimeType});
+      if(player.src) URL.revokeObjectURL(player.src);
+      player.src = URL.createObjectURL(blob);
+      stream.getTracks().forEach(t => t.stop());
+      status.textContent = "録音完了・再生できます";
+      start.disabled = false;
+      stop.disabled = true;
+    };
+    recorder.start();
+    status.textContent = "録音中…";
+    stop.disabled = false;
+  } catch(e) {
+    if(stream) stream.getTracks().forEach(t => t.stop());
+    status.textContent = "録音できません: " + e.message;
+    start.disabled = false;
+  }
+};
+stop.onclick = () => {
+  if(recorder && recorder.state === "recording") {
+    recorder.stop();
+    stop.disabled = true;
+  }
+};
+</script>
+</body>
+</html>
