@@ -8,9 +8,9 @@
 body {
   font-family: sans-serif;
   background: #f0f7f4;
+  color: #254b40;
   padding: 24px;
   text-align: center;
-  color: #254b40;
   max-width: 600px;
   margin: auto;
 }
@@ -32,11 +32,19 @@ button:disabled {
 }
 textarea {
   background: white;
-  min-height: 180px;
+  min-height: 220px;
   border: 1px solid #b9d5ca;
 }
 audio {
   width: 100%;
+  margin: 12px 0;
+}
+#timer {
+  font-size: 30px;
+  font-weight: bold;
+}
+#clear {
+  background: #687b73;
 }
 small {
   display: block;
@@ -52,45 +60,71 @@ small {
 <select>
 <option>モニタリング</option>
 <option>支援経過</option>
-<option>担当者会議</option>
+<option>サービス担当者会議</option>
 </select>
 
-<h2>録音</h2>
 <p id="status">録音待機中</p>
-<button id="start">● 録音開始</button>
-<button id="stop" disabled>■ 録音停止</button>
-<audio id="audio" controls></audio>
+<div id="timer">00:00</div>
 
-<h2>文字起こし</h2>
-<p id="speechStatus">音声認識待機中</p>
-<button id="speechStart">文字起こし開始</button>
-<button id="speechStop" disabled>文字起こし停止</button>
+<button id="start">● 録音・文字起こし開始</button>
+<button id="stop" disabled>■ 停止</button>
+
+<audio id="audio" controls></audio>
+<button id="deleteAudio">録音を削除</button>
+
+<h2>文字起こし結果</h2>
+
+<p id="speechStatus"></p>
 
 <textarea id="result" placeholder="話した内容がここに表示されます"></textarea>
 
 <button id="copy">文字起こしをコピー</button>
 <button id="clear">文字起こしを消去</button>
 
-<small>動作確認用・個人情報入力禁止</small>
-<small>音声認識は端末やブラウザの外部サービスを利用する場合があります。</small>
+<small>試作版・個人情報入力禁止</small>
+<small>音声認識は外部サービスを利用する場合があります。</small>
 
 <script>
-const start = document.getElementById("start");
-const stop = document.getElementById("stop");
-const audio = document.getElementById("audio");
-const status = document.getElementById("status");
-const result = document.getElementById("result");
-const speechStart = document.getElementById("speechStart");
-const speechStop = document.getElementById("speechStop");
-const speechStatus = document.getElementById("speechStatus");
+const $ = id => document.getElementById(id);
+const SpeechRecognition =
+  window.SpeechRecognition ||
+  window.webkitSpeechRecognition;
 
-let recorder;
-let stream;
-let audioUrl;
+let recorder, stream, recognition;
+let audioUrl, clock;
+let active = false;
+let busy = false;
+let startedAt = 0;
+let speechActive = false;
 
-start.onclick = async () => {
-  start.disabled = true;
-  speechStart.disabled = true;
+function updateTimer() {
+  const sec = Math.floor((Date.now() - startedAt) / 1000);
+  $("timer").textContent =
+    String(Math.floor(sec / 60)).padStart(2,"0") +
+    ":" + String(sec % 60).padStart(2,"0");
+}
+
+function finish() {
+  active = false;
+  busy = false;
+  clearInterval(clock);
+  if(stream) stream.getTracks().forEach(t => t.stop());
+  $("start").disabled = speechActive;
+  $("stop").disabled = true;
+  $("deleteAudio").disabled = false;
+  $("result").readOnly = speechActive;
+}
+
+$("start").onclick = async () => {
+  if(active || busy || speechActive) return;
+
+  if(!confirm("架空の会話のみ使用してください。音声が外部サービスに送信される場合があります。開始しますか？")) return;
+
+  busy = true;
+  $("start").disabled = true;
+  $("deleteAudio").disabled = true;
+  $("status").textContent = "準備中...";
+
   try {
     stream = await navigator.mediaDevices.getUserMedia({audio:true});
     recorder = new MediaRecorder(stream);
@@ -101,114 +135,127 @@ start.onclick = async () => {
     };
 
     recorder.onstop = () => {
-      const blob = new Blob(chunks, {type:recorder.mimeType});
       if(audioUrl) URL.revokeObjectURL(audioUrl);
-      audioUrl = URL.createObjectURL(blob);
-      audio.src = audioUrl;
-      stream.getTracks().forEach(t => t.stop());
-      status.textContent = "録音完了";
-      start.disabled = false;
-      speechStart.disabled = false;
-      stop.disabled = true;
+      audioUrl = URL.createObjectURL(
+        new Blob(chunks,{type:recorder.mimeType})
+      );
+      $("audio").src = audioUrl;
+      $("status").textContent = "録音完了";
+      finish();
+    };
+
+    recorder.onerror = () => {
+      $("status").textContent = "録音エラー";
+      if(speechActive && recognition) recognition.abort();
+      finish();
     };
 
     recorder.start();
-    status.textContent = "録音中...";
-    stop.disabled = false;
+    active = true;
+    startedAt = Date.now();
+    updateTimer();
+    clock = setInterval(updateTimer,1000);
 
-  } catch(e) {
-    if(stream) stream.getTracks().forEach(t => t.stop());
-    status.textContent = "録音できませんでした";
-    start.disabled = false;
-    speechStart.disabled = false;
-  }
-};
+    $("status").textContent = "録音中...";
+    $("stop").disabled = false;
 
-stop.onclick = () => {
-  if(recorder && recorder.state === "recording") {
-    recorder.stop();
-    stop.disabled = true;
-  }
-};
+    if(SpeechRecognition) {
+      recognition = new SpeechRecognition();
+      recognition.lang = "ja-JP";
+      recognition.continuous = true;
+      recognition.interimResults = true;
 
-const SpeechRecognition =
-  window.SpeechRecognition ||
-  window.webkitSpeechRecognition;
+      let base = $("result").value;
+      if(base) base += "\n";
+      let failed = false;
 
-let recognition;
-let speechError = false;
+      recognition.onresult = e => {
+        let text = "";
+        for(let i=0;i<e.results.length;i++) {
+          text += e.results[i][0].transcript;
+        }
+        $("result").value = base + text;
+      };
 
-speechStart.onclick = () => {
-  if(!SpeechRecognition) {
-    speechStatus.textContent = "このブラウザは音声認識に対応していません";
-    return;
-  }
+      recognition.onerror = e => {
+        failed = true;
+        $("speechStatus").textContent =
+          "文字起こしエラー: " + e.error;
+      };
 
-  if(!confirm("架空の会話のみ使用してください。音声が外部サービスに送信される場合があります。開始しますか？")) return;
+      recognition.onend = () => {
+        speechActive = false;
+        $("result").readOnly = false;
+        if(!failed) {
+          $("speechStatus").textContent = active
+            ? "文字起こし終了・録音は継続中"
+            : "文字起こし終了";
+        }
+        if(!active && !busy) $("start").disabled = false;
+      };
 
-  recognition = new SpeechRecognition();
-  recognition.lang = "ja-JP";
-  recognition.continuous = true;
-  recognition.interimResults = true;
-
-  let base = result.value;
-  if(base) base += "\n";
-  speechError = false;
-
-  recognition.onresult = e => {
-    let text = "";
-    for(let i = 0; i < e.results.length; i++) {
-      text += e.results[i][0].transcript;
+      try {
+        recognition.start();
+        speechActive = true;
+        $("result").readOnly = true;
+        $("speechStatus").textContent = "文字起こし中...";
+      } catch(e) {
+        $("speechStatus").textContent = "文字起こしを開始できませんでした";
+      }
+    } else {
+      $("speechStatus").textContent = "音声認識非対応・録音のみ";
     }
-    result.value = base + text;
-  };
 
-  recognition.onerror = e => {
-    speechError = true;
-    speechStatus.textContent = "音声認識エラー: " + e.error;
-  };
-
-  recognition.onend = () => {
-    if(!speechError) speechStatus.textContent = "文字起こし終了";
-    speechStart.disabled = false;
-    speechStop.disabled = true;
-    start.disabled = false;
-    result.readOnly = false;
-  };
-
-  try {
-    recognition.start();
-    speechStatus.textContent = "文字起こし中...";
-    speechStart.disabled = true;
-    speechStop.disabled = false;
-    start.disabled = true;
-    result.readOnly = true;
   } catch(e) {
-    speechStatus.textContent = "音声認識を開始できませんでした";
+    $("status").textContent = "録音を開始できませんでした";
+    finish();
   }
 };
 
-speechStop.onclick = () => {
-  if(recognition) recognition.stop();
+$("stop").onclick = () => {
+  active = false;
+  $("stop").disabled = true;
+  clearInterval(clock);
+
+  if(speechActive && recognition) {
+    try { recognition.stop(); } catch(e) {}
+  }
+
+  if(recorder && recorder.state !== "inactive") {
+    recorder.stop();
+  } else {
+    finish();
+  }
 };
 
-document.getElementById("copy").onclick = async () => {
+$("deleteAudio").onclick = () => {
+  $("audio").pause();
+  $("audio").removeAttribute("src");
+  $("audio").load();
+  if(audioUrl) URL.revokeObjectURL(audioUrl);
+  audioUrl = null;
+  $("status").textContent = "録音を削除しました";
+};
+
+$("copy").onclick = async () => {
   try {
-    await navigator.clipboard.writeText(result.value);
+    await navigator.clipboard.writeText($("result").value);
     alert("コピーしました");
   } catch(e) {
-    result.focus();
-    result.select();
+    $("result").focus();
+    $("result").select();
     alert("文字を選択してコピーしてください");
   }
 };
 
-document.getElementById("clear").onclick = () => {
-  if(result.readOnly) {
-    alert("文字起こしを停止してください");
+$("clear").onclick = () => {
+  if(active || speechActive) {
+    alert("先に録音・文字起こしを停止してください");
     return;
   }
-  result.value = "";
+  if(confirm("文字起こしを消去しますか？")) {
+    $("result").value = "";
+  }
 };
 </script>
 </body>
