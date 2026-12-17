@@ -767,4 +767,121 @@ resetButton.onclick = () => {
 };
 </script>
 
+<script>
+(() => {
+  const kind = document.getElementById("kind");
+  const ai = document.getElementById("aiCopy");
+  const open = document.getElementById("openChatGPT");
+
+  Array.from(kind.options).forEach(option => {
+    if (option.value === "支援経過") option.remove();
+  });
+
+  kind.add(new Option(
+    "ケアマネミーティング",
+    "ケアマネミーティング"
+  ));
+
+  const oldUpdate = updateRecordOptions;
+
+  updateRecordOptions = function() {
+    oldUpdate();
+
+    const meeting =
+      kind.value === "ケアマネミーティング";
+
+    const extra = document.getElementById("extra");
+    const extraArea = extra.closest("fieldset");
+
+    if (extraArea) {
+      extraArea.hidden = meeting;
+    } else {
+      extra.hidden = meeting;
+      if (extra.parentElement.tagName === "LABEL") {
+        extra.parentElement.hidden = meeting;
+      }
+    }
+
+    ai.textContent = meeting
+      ? "AI議事録作成・ChatGPTを開く"
+      : "AI記録作成・ChatGPTを開く";
+  };
+
+  kind.onchange = updateRecordOptions;
+
+  const oldCopy = ai.onclick;
+
+  ai.onclick = async function(event) {
+    if (active || busy || speechActive) {
+      alert("録音を停止してください");
+      return;
+    }
+
+    const memo = document
+      .getElementById("result").value.trim();
+
+    if (!memo) {
+      alert("文字起こしまたはメモを入力してください");
+      return;
+    }
+
+    if (kind.value !== "ケアマネミーティング") {
+      await oldCopy.call(this, event);
+      return;
+    }
+
+    if (!confirm(
+      "個人情報を含まない架空の内容ですか？"
+    )) return;
+
+    const length =
+      document.getElementById("length").value;
+
+    const prompt = `
+以下の文字起こしを、居宅介護支援事業所の
+ケアマネミーティング議事録に整理してください。
+
+【作成ルール】
+・文章量は「${length}」とする
+・内容に応じて見出しを自動設定する
+・ケース検討は利用者ごとに整理する
+・同じケースの話題は一つにまとめる
+・新規利用者、担当振り分け、伝達研修、
+  業務連絡、決定事項などを必要に応じて分類する
+・該当しない項目は作成しない
+・雑談、相づち、重複した発言は省略する
+・検討内容と決定事項を区別する
+・今後の対応を明確にする
+・担当者や期限は発言にある場合のみ記載する
+・不明な内容を推測しない
+・病名や状態を勝手に具体化しない
+・報告された内容と確認済みの事実を区別する
+・業務記録として読みやすい文章にする
+
+【文字起こし】
+${memo}
+`;
+
+    const preview =
+      document.getElementById("promptPreview");
+
+    preview.value = prompt;
+
+    try {
+      await navigator.clipboard.writeText(prompt);
+      window.location.href = "https://chatgpt.com/";
+    } catch (error) {
+      preview.hidden = false;
+      preview.style.display = "block";
+      preview.focus();
+      preview.select();
+      alert("文章を手動でコピーしてください");
+    }
+  };
+
+  updateRecordOptions();
+})();
+</script>
+</html>
+
 </html>
