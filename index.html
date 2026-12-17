@@ -884,4 +884,140 @@ ${memo}
 </script>
 </html>
 
+<script>
+(() => {
+  const startButton = document.getElementById("start");
+  const stopButton = document.getElementById("stop");
+  const resultBox = document.getElementById("result");
+  const speechLabel = document.getElementById("speechStatus");
+
+  let restartTimer = null;
+  let retryCount = 0;
+  let generation = 0;
+
+  const originalStart = startButton.onclick;
+  const originalStop = stopButton.onclick;
+
+  function watchRecognition(rec, session) {
+    if (!rec) return;
+
+    const previousEnd = rec.onend;
+    const previousResult = rec.onresult;
+    const previousError = rec.onerror;
+
+    let blocked = false;
+
+    rec.onresult = function(event) {
+      retryCount = 0;
+      if (previousResult) {
+        previousResult.call(this, event);
+      }
+    };
+
+    rec.onerror = function(event) {
+      if (previousError) {
+        previousError.call(this, event);
+      }
+
+      if ([
+        "not-allowed",
+        "service-not-allowed",
+        "audio-capture",
+        "language-not-supported"
+      ].includes(event.error)) {
+        blocked = true;
+      }
+    };
+
+    rec.onend = function(event) {
+      if (previousEnd) {
+        previousEnd.call(this, event);
+      }
+
+      if (!active || session !== generation) return;
+
+      if (blocked || retryCount >= 5) {
+        speechLabel.textContent =
+          "文字起こし停止・録音は継続中";
+        return;
+      }
+
+      retryCount++;
+
+      speechLabel.textContent =
+        "文字起こしを再接続しています…";
+
+      restartTimer = setTimeout(() => {
+        if (!active || session !== generation) return;
+
+        const base = resultBox.value.trim();
+
+        try {
+          const next = new SpeechRecognition();
+
+          next.lang = "ja-JP";
+          next.continuous = true;
+          next.interimResults = true;
+
+          next.onresult = function(event) {
+            let transcript = "";
+
+            for (let i = 0; i < event.results.length; i++) {
+              transcript += event.results[i][0].transcript;
+            }
+
+            resultBox.value =
+              base + (base ? "\n" : "") + transcript;
+          };
+
+          next.onstart = function() {
+            speechActive = true;
+            speechLabel.textContent =
+              "文字起こし中（自動再開済み）";
+          };
+
+          next.onend = function() {
+            speechActive = false;
+          };
+
+          next.onerror = function() {
+            speechLabel.textContent =
+              "文字起こし接続エラー";
+          };
+
+          recognition = next;
+          watchRecognition(next, session);
+          next.start();
+
+        } catch (error) {
+          speechActive = false;
+          speechLabel.textContent =
+            "文字起こし再開失敗・録音は継続中";
+        }
+      }, 800);
+    };
+  }
+
+  startButton.onclick = async function(event) {
+    if (active || busy || speechActive) return;
+
+    clearTimeout(restartTimer);
+    retryCount = 0;
+    const session = ++generation;
+
+    await originalStart.call(this, event);
+
+    if (active && recognition) {
+      watchRecognition(recognition, session);
+    }
+  };
+
+  stopButton.onclick = function(event) {
+    generation++;
+    clearTimeout(restartTimer);
+    return originalStop.call(this, event);
+  };
+})();
+</script>
 </html>
+
