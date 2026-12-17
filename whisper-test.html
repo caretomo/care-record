@@ -4,7 +4,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ケアとも 高精度文字起こし</title>
+<title>ケアとも 文字起こし</title>
 <style>
 body {
   background: #fff5e9;
@@ -36,7 +36,7 @@ audio { width: 100%; margin: 16px 0; }
 textarea {
   box-sizing: border-box;
   width: 100%;
-  height: 220px;
+  height: 250px;
   border: 1px solid #e5c5af;
   border-radius: 14px;
   padding: 16px;
@@ -53,12 +53,21 @@ textarea {
   overflow-wrap: anywhere;
   line-height: 1.6;
 }
+progress {
+  width: 100%;
+  height: 20px;
+  accent-color: #b96d3d;
+}
+.secondary {
+  background: #efddcc;
+  color: #79543e;
+}
 </style>
 </head>
 <body>
 
 <h1>✿ ケアとも ✿</h1>
-<p>高精度文字起こし・Smallモデル試験版</p>
+<p>文字起こし・Baseモデル試験版</p>
 <p>架空の会話のみ使用してください。</p>
 
 <div id="timer">00:00</div>
@@ -68,17 +77,31 @@ textarea {
 
 <audio id="audio" controls></audio>
 
+<button id="save" class="secondary" disabled>
+録音音声を保存
+</button>
+
+<button id="load" class="secondary">
+保存した音声を読み込む
+</button>
+
+<input id="file" type="file" accept="audio/*" hidden>
+
 <button id="transcribe" disabled>
 AI文字起こし開始
 </button>
 
+<progress id="progress" max="100" value="0"></progress>
+
 <p id="status">録音してください</p>
 
 <textarea id="result"
-placeholder="文字起こし結果が表示されます">
+placeholder="文字起こし結果が順番に表示されます">
 </textarea>
 
-<button id="clear">データを消去</button>
+<button id="clear" class="secondary">
+データを消去
+</button>
 
 <script type="module">
 
@@ -87,17 +110,49 @@ const $ = id => document.getElementById(id);
 let recorder, stream, blob, audioUrl;
 let clock, started, model;
 let working = false;
+let recording = false;
+
+function setAudio(data) {
+  blob = data;
+
+  if (audioUrl) URL.revokeObjectURL(audioUrl);
+
+  audioUrl = URL.createObjectURL(blob);
+  $("audio").src = audioUrl;
+  $("save").disabled = false;
+  $("transcribe").disabled = false;
+}
+
+function setBusy(value) {
+  working = value;
+  $("start").disabled = value;
+  $("load").disabled = value;
+  $("save").disabled = value || !blob;
+  $("transcribe").disabled = value || !blob;
+  $("clear").disabled = value;
+}
 
 $("start").onclick = async () => {
-  if (working) return;
+  if (working || recording) return;
+
   if (!confirm("架空の会話ですか？")) return;
+
+  recording = true;
 
   $("start").disabled = true;
   $("transcribe").disabled = true;
+  $("save").disabled = true;
+  $("load").disabled = true;
+  $("clear").disabled = true;
 
   try {
-    stream = await navigator.mediaDevices
-      .getUserMedia({ audio: true });
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        autoGainControl: true,
+        noiseSuppression: true,
+        echoCancellation: true
+      }
+    });
 
     recorder = new MediaRecorder(stream);
     const chunks = [];
@@ -107,34 +162,36 @@ $("start").onclick = async () => {
     };
 
     recorder.onstop = () => {
-      blob = new Blob(chunks, {
+      const data = new Blob(chunks, {
         type: recorder.mimeType
       });
 
-      if (audioUrl) URL.revokeObjectURL(audioUrl);
-
-      audioUrl = URL.createObjectURL(blob);
-      $("audio").src = audioUrl;
-
       stream.getTracks().forEach(t => t.stop());
 
-      $("start").disabled = false;
-      $("transcribe").disabled = false;
-      $("status").textContent = "録音完了";
+      recording = false;
+      setAudio(data);
+      setBusy(false);
+
+      $("status").textContent =
+        "録音完了。解析前に音声を保存できます。";
     };
 
-    recorder.start();
+    recorder.start(1000);
+
     $("stop").disabled = false;
     $("result").value = "";
+    $("progress").value = 0;
     started = Date.now();
 
     clock = setInterval(() => {
       const s = Math.floor(
         (Date.now() - started) / 1000
       );
+
       $("timer").textContent =
         String(Math.floor(s / 60)).padStart(2,"0")
         + ":" + String(s % 60).padStart(2,"0");
+
     }, 250);
 
     $("status").textContent = "録音中";
@@ -143,33 +200,82 @@ $("start").onclick = async () => {
     if (stream) {
       stream.getTracks().forEach(t => t.stop());
     }
-    $("status").textContent = e.message;
-    $("start").disabled = false;
-    $("transcribe").disabled = !blob;
+
+    recording = false;
+    setBusy(false);
+
+    $("status").textContent =
+      "録音エラー：" + e.message;
   }
 };
 
 $("stop").onclick = () => {
   clearInterval(clock);
   $("stop").disabled = true;
+
   if (recorder && recorder.state !== "inactive") {
     recorder.stop();
   }
 };
 
-$("transcribe").onclick = async () => {
-  if (!blob || working) return;
+$("save").onclick = () => {
+  if (!blob || working || recording) return;
 
-  working = true;
-  $("start").disabled = true;
-  $("transcribe").disabled = true;
-  $("clear").disabled = true;
+  const type = blob.type || "";
+
+  const extension =
+    type.includes("mp4") ? "m4a" :
+    type.includes("webm") ? "webm" :
+    type.includes("wav") ? "wav" :
+    type.includes("mpeg") ? "mp3" :
+    type.includes("ogg") ? "ogg" : "audio";
+
+  const a = document.createElement("a");
+
+  a.href = audioUrl;
+  a.download =
+    "caretomo-test-" + Date.now() + "." + extension;
+
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+
+  $("status").textContent =
+    "ファイルアプリで保存結果を確認してください。";
+};
+
+$("load").onclick = () => {
+  if (!working && !recording) $("file").click();
+};
+
+$("file").onchange = () => {
+  const file = $("file").files[0];
+
+  if (!file || working || recording) return;
+
+  setAudio(file);
+
+  $("result").value = "";
+  $("progress").value = 0;
+  $("timer").textContent = "00:00";
+  $("status").textContent = "音声を読み込みました";
+
+  $("file").value = "";
+};
+
+$("transcribe").onclick = async () => {
+  if (!blob || working || recording) return;
+
+  setBusy(true);
+
+  $("result").value = "";
+  $("progress").value = 0;
 
   let context;
 
   try {
     $("status").textContent =
-      "高精度AIを準備しています。初回は時間がかかります。";
+      "AIを準備しています。初回は時間がかかります。";
 
     if (!model) {
       const { pipeline, env } = await import(
@@ -181,13 +287,13 @@ $("transcribe").onclick = async () => {
 
       model = await pipeline(
         "automatic-speech-recognition",
-        "Xenova/whisper-small",
+        "Xenova/whisper-base",
         {
           quantized: true,
           progress_callback: p => {
             if (p.status === "progress") {
               $("status").textContent =
-                "AIモデル準備中 " +
+                "AIモデル準備中：" +
                 Math.round(p.progress || 0) + "%";
             }
           }
@@ -195,8 +301,7 @@ $("transcribe").onclick = async () => {
       );
     }
 
-    $("status").textContent =
-      "音声を解析しています。画面を閉じないでください。";
+    $("status").textContent = "音声を準備しています";
 
     context = new AudioContext({
       sampleRate: 16000
@@ -218,40 +323,64 @@ $("transcribe").onclick = async () => {
     source.start();
 
     const rendered = await offline.startRendering();
+    const samples = rendered.getChannelData(0);
 
-    const output = await model(
-      rendered.getChannelData(0),
-      {
-        language: "japanese",
-        task: "transcribe",
-        chunk_length_s: 30,
-        stride_length_s: 5,
-        no_repeat_ngram_size: 3,
-        repetition_penalty: 1.1
-      }
+    const chunkSize = 16000 * 15;
+
+    const total = Math.ceil(
+      samples.length / chunkSize
     );
 
-    $("result").value = output.text;
+    for (let i = 0; i < total; i++) {
+
+      $("status").textContent =
+        "文字起こし中：" + (i + 1) + " / " + total;
+
+      const chunk = samples.slice(
+        i * chunkSize,
+        Math.min((i + 1) * chunkSize, samples.length)
+      );
+
+      const output = await model(chunk, {
+        language: "japanese",
+        task: "transcribe",
+        no_repeat_ngram_size: 3,
+        repetition_penalty: 1.1
+      });
+
+      const text = (output.text || "").trim();
+
+      if (text) {
+        $("result").value +=
+          ($("result").value ? "\n" : "") + text;
+      }
+
+      $("progress").value =
+        Math.round((i + 1) / total * 100);
+
+      await new Promise(resolve =>
+        setTimeout(resolve, 100)
+      );
+    }
+
     $("status").textContent =
-      "文字起こし完了・内容を確認してください";
+      "文字起こし完了。内容を確認してください。";
 
   } catch(e) {
     $("status").textContent =
       "エラー：" + e.message;
+
   } finally {
     if (context) {
       await context.close().catch(() => {});
     }
-    working = false;
-    $("start").disabled = false;
-    $("transcribe").disabled = !blob;
-    $("clear").disabled = false;
+
+    setBusy(false);
   }
 };
 
 $("clear").onclick = () => {
-  if (working) return;
-  if (recorder && recorder.state !== "inactive") return;
+  if (working || recording) return;
 
   blob = null;
 
@@ -260,12 +389,18 @@ $("clear").onclick = () => {
   $("audio").load();
 
   if (audioUrl) URL.revokeObjectURL(audioUrl);
+
   audioUrl = null;
 
   $("result").value = "";
   $("timer").textContent = "00:00";
-  $("status").textContent = "消去しました";
+  $("progress").value = 0;
+
+  $("status").textContent =
+    "画面内のデータを消去しました。保存済みファイルは別途削除してください。";
+
   $("transcribe").disabled = true;
+  $("save").disabled = true;
 };
 
 </script>
